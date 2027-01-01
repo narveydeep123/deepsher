@@ -48,14 +48,17 @@ export function useRoomSession({ onCallEnded, onRemoved }) {
   const [peers, setPeers] = useState([]);
   const [waiting, setWaiting] = useState([]);
   const [board, setBoard] = useState(EMPTY_BOARD);
+  const [turnConfigured, setTurnConfigured] = useState(false);
   const [guestWaitState, setGuestWaitState] = useState({ status: null, message: '' });
 
   const socketRef = useRef(null);
   const meshRef = useRef(null);
   const localStreamRef = useRef(null);
   const peersMapRef = useRef(new Map());
+  const isHostRef = useRef(false);
 
   localStreamRef.current = localStream;
+  isHostRef.current = isHost;
 
   const syncPeers = useCallback(() => {
     setPeers(Array.from(peersMapRef.current.values()));
@@ -265,6 +268,7 @@ export function useRoomSession({ onCallEnded, onRemoved }) {
       setDurationMinutes(durationMins);
 
       const iceConfig = await fetchIceConfig();
+      setTurnConfigured(Boolean(iceConfig.turnConfigured));
       const socket = io({ path: '/socket.io', transports: ['websocket', 'polling'] });
       socketRef.current = socket;
       registerCommonListeners(socket);
@@ -363,6 +367,7 @@ export function useRoomSession({ onCallEnded, onRemoved }) {
       setGuestWaitState({ status: 'waiting', message: 'Waiting for the host to let you in…' });
 
       const iceConfig = await fetchIceConfig();
+      setTurnConfigured(Boolean(iceConfig.turnConfigured));
       const socket = io({ path: '/socket.io', transports: ['websocket', 'polling'] });
       socketRef.current = socket;
       registerCommonListeners(socket);
@@ -527,20 +532,32 @@ export function useRoomSession({ onCallEnded, onRemoved }) {
     socketRef.current?.emit('host-update-duration', { durationMinutes: mins });
   }, []);
 
-  const updatePreviewState = useCallback((state) => {
+      const updatePreviewState = useCallback((state) => {
     setAudioEnabled(Boolean(state.audioEnabled));
     setVideoEnabled(Boolean(state.videoEnabled));
     setHasMic(Boolean(state.hasMic));
     setHasCam(Boolean(state.hasCam));
-    socketRef.current?.emit('media-state', state);
+    if (state.stream) {
+      localStreamRef.current = state.stream;
+      setLocalStream(state.stream);
+      meshRef.current?.setLocalCameraStream(state.stream);
+    }
+    socketRef.current?.emit('media-state', {
+      audioEnabled: Boolean(state.audioEnabled),
+      videoEnabled: Boolean(state.videoEnabled),
+      hasMic: Boolean(state.hasMic),
+      hasCam: Boolean(state.hasCam),
+    });
   }, []);
 
   const changeCallMode = useCallback((mode) => {
+    if (!isHostRef.current) return;
     setBoard((prev) => ({ ...prev, mode }));
     socketRef.current?.emit('call-mode-change', { mode });
   }, []);
 
   const changeBoardPage = useCallback((kind, page) => {
+    if (!isHostRef.current) return;
     setBoard((prev) =>
       kind === 'letterhead' ? { ...prev, letterheadPage: page } : { ...prev, explainPage: page }
     );
@@ -548,6 +565,7 @@ export function useRoomSession({ onCallEnded, onRemoved }) {
   }, []);
 
   const changeBoardElements = useCallback(({ kind, page, slideId, elements }) => {
+    if (!isHostRef.current) return;
     setBoard((prev) => {
       if (kind === 'explain') {
         const pages = [...prev.explainPages];
@@ -571,11 +589,13 @@ export function useRoomSession({ onCallEnded, onRemoved }) {
   }, []);
 
   const uploadLetterhead = useCallback((dataUrl) => {
+    if (!isHostRef.current) return;
     setBoard((prev) => ({ ...prev, letterheadImage: dataUrl }));
     socketRef.current?.emit('board-letterhead-image', { dataUrl });
   }, []);
 
   const updateImageSlides = useCallback((slides, index = 0) => {
+    if (!isHostRef.current) return;
     setBoard((prev) => ({
       ...prev,
       imageBoardSlides: slides,
@@ -585,6 +605,7 @@ export function useRoomSession({ onCallEnded, onRemoved }) {
   }, []);
 
   const changeImageIndex = useCallback((index) => {
+    if (!isHostRef.current) return;
     setBoard((prev) => ({ ...prev, imageBoardIndex: index }));
     socketRef.current?.emit('board-images-index', { index });
   }, []);
@@ -630,6 +651,7 @@ export function useRoomSession({ onCallEnded, onRemoved }) {
       cameraStream: p.cameraStream,
       audioEnabled: Boolean(p.media?.audioEnabled),
       videoEnabled: Boolean(p.media?.videoEnabled),
+      connectionState: p.connectionState || 'connecting',
     })),
   ];
 
@@ -638,6 +660,7 @@ export function useRoomSession({ onCallEnded, onRemoved }) {
     isHost,
     durationMinutes,
     endsAt,
+    turnConfigured,
     participants: allParticipants,
     waiting,
     board,
