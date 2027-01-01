@@ -19,16 +19,18 @@ function sanitizeName(raw) {
   return cleaned || 'Guest';
 }
 
+const ALLOWED_IMAGE_DATA_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif|heif|heic);base64,/i;
+
 function sanitizeAvatar(raw) {
   if (typeof raw !== 'string') return null;
-  if (!raw.startsWith('data:image/')) return null;
+  if (!ALLOWED_IMAGE_DATA_RE.test(raw)) return null;
   if (raw.length > MAX_AVATAR_BYTES) return null;
   return raw;
 }
 
 function sanitizeImageData(raw) {
   if (typeof raw !== 'string') return null;
-  if (!raw.startsWith('data:image/')) return null;
+  if (!ALLOWED_IMAGE_DATA_RE.test(raw)) return null;
   if (raw.length > MAX_IMAGE_DATA_BYTES) return null;
   return raw;
 }
@@ -134,7 +136,10 @@ export function attachSignaling(io, { maxParticipants = 10 } = {}) {
   }
 
   function emitWaitingList(room) {
-    io.to(room.id).emit('waiting-updated', { waiting: serializeWaiting(room) });
+    // Only the host should receive waiting-room names/avatars
+    if (room.hostSocketId) {
+      io.to(room.hostSocketId).emit('waiting-updated', { waiting: serializeWaiting(room) });
+    }
   }
 
   function detachSocket(socket) {
@@ -193,10 +198,13 @@ export function attachSignaling(io, { maxParticipants = 10 } = {}) {
       }
 
       let room = rooms.get(roomId);
-      const suppliedToken = typeof payload.hostToken === 'string' ? payload.hostToken : null;
+      const suppliedToken = typeof payload.hostToken === 'string' && payload.hostToken.trim()
+        ? payload.hostToken.trim()
+        : null;
 
-      if (room && suppliedToken && room.hostToken !== suppliedToken) {
-        ack?.({ ok: false, error: 'Room already exists.' });
+      // Always require exact matching hostToken to access or reclaim an existing room
+      if (room && (!suppliedToken || room.hostToken !== suppliedToken)) {
+        ack?.({ ok: false, error: 'Room already exists. Invalid host token.' });
         return;
       }
 
@@ -228,6 +236,18 @@ export function attachSignaling(io, { maxParticipants = 10 } = {}) {
         if (room.cleanupHandle) {
           clearTimeout(room.cleanupHandle);
           room.cleanupHandle = null;
+        }
+        // Remove any stale old host socket entry so host never appears twice
+        const oldHostSocketId = room.hostSocketId;
+        if (oldHostSocketId && oldHostSocketId !== socket.id) {
+          room.participants.delete(oldHostSocketId);
+          socket.to(roomId).emit('peer-left', { peerId: oldHostSocketId });
+          const oldSocket = io.sockets.sockets.get(oldHostSocketId);
+          if (oldSocket) {
+            oldSocket.leave(roomId);
+            oldSocket.data.roomId = null;
+            oldSocket.data.isHost = false;
+          }
         }
         room.hostSocketId = socket.id;
         room.hostName = sanitizeName(payload.name || room.hostName);
@@ -385,6 +405,12 @@ export function attachSignaling(io, { maxParticipants = 10 } = {}) {
       const guestSocket = io.sockets.sockets.get(guestId);
       if (!guestSocket) return;
 
+      if (room.participants.size >= maxParticipants) {
+        guestSocket.emit('join-declined', { reason: 'This meeting is currently full.' });
+        guestSocket.data.waitingRoomId = null;
+        return;
+      }
+
       if (room.cleanupHandle) {
         clearTimeout(room.cleanupHandle);
         room.cleanupHandle = null;
@@ -461,13 +487,15 @@ export function attachSignaling(io, { maxParticipants = 10 } = {}) {
       detachSocket(targetSocket);
     });
 
-    // Direct WebRTC signaling relay
+    // Direct WebRTC signaling relay (strictly within the same room)
     socket.on('signal', (payload = {}) => {
       const roomId = socket.data.roomId;
       const room = roomId ? rooms.get(roomId) : null;
-      if (!room) return;
+      if (!room || !room.participants.has(socket.id)) return;
       const { targetId, description, candidate } = payload;
-      if (typeof targetId !== 'string' || !room.participants.has(targetId)) return;
+      if (typeof targetId !== 'string' || targetId === socket.id || !room.participants.has(targetId)) {
+        return;
+      }
       io.to(targetId).emit('signal', {
         fromId: socket.id,
         description: description || undefined,
