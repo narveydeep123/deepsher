@@ -1,12 +1,13 @@
 import { applySenderQuality, applyContentHint } from './media.js';
 
 /**
- * Native WebRTC Mesh manager with:
- * - Deterministic Perfect Negotiation (no offer glare during simultaneous screen shares)
- * - Separate transceivers/senders for camera vs. screen-share streams
+ * Rock-solid Native WebRTC Mesh Manager:
+ * - Deterministic Perfect Negotiation with glare/race protection on initial offer
+ * - Suppresses onnegotiationneeded while handling incoming remote offers so Chrome never collides
+ * - Always creates a fresh MediaStream snapshot when new remote tracks (audio/video) arrive
  * - ICE candidate buffering until remoteDescription is set
- * - High-bitrate maxBitrate + contentHint enforcement via RTCRtpSender.setParameters()
- * - Periodic getStats() aggregation (RTT, send/recv Mbps, resolution, FPS, packet loss)
+ * - Clean track add/replace so late camera/mic acquisition or Lobby->Call transitions work seamlessly
+ * - Automatic ICE restart on transient failure
  */
 export class WebRTCMesh {
   constructor({
@@ -38,10 +39,8 @@ export class WebRTCMesh {
 
     /** @type {Map<string, object>} */
     this.peers = new Map();
-
     /** @type {Map<string, Map<string, 'camera' | 'screen'>>} */
     this.streamMetaByPeer = new Map();
-
     /** @type {Map<string, { bytesSent: number, bytesReceived: number, timestamp: number }>} */
     this.prevBytes = new Map();
 
@@ -79,8 +78,7 @@ export class WebRTCMesh {
     if (!entry) return;
 
     if (active && entry.remoteStreams.has(streamId)) {
-      const stream = entry.remoteStreams.get(streamId);
-      this.onPeerStream(peerId, stream, kind);
+      this.onPeerStream(peerId, entry.remoteStreams.get(streamId), kind);
     } else if (!active && entry.remoteStreams.has(streamId)) {
       entry.remoteStreams.delete(streamId);
       this.onPeerStreamRemoved(peerId, streamId, kind);
@@ -94,7 +92,28 @@ export class WebRTCMesh {
     }
   }
 
-  getOrCreatePeer(peerId) {
+  async sendOffer(entry) {
+    const { pc, id: peerId } = entry;
+    if (entry.suppressNegotiation || entry.makingOffer || pc.signalingState !== 'stable') {
+      return;
+    }
+    try {
+      entry.makingOffer = true;
+      const offer = await pc.createOffer();
+      if (pc.signalingState !== 'stable') return;
+      await pc.setLocalDescription(offer);
+      this.socket.emit('signal', {
+        targetId: peerId,
+        description: pc.localDescription.toJSON ? pc.localDescription.toJSON() : pc.localDescription,
+      });
+    } catch (err) {
+      console.warn('[WebRTCMesh] sendOffer error:', err);
+    } finally {
+      entry.makingOffer = false;
+    }
+  }
+
+  getOrCreatePeer(peerId, { skipInitialNegotiation = false } = {}) {
     const existing = this.peers.get(peerId);
     if (existing) return existing;
 
@@ -107,11 +126,14 @@ export class WebRTCMesh {
       polite,
       makingOffer: false,
       ignoreOffer: false,
+      suppressNegotiation: skipInitialNegotiation,
       isSettingRemoteAnswerPending: false,
       pendingCandidates: [],
       cameraSenders: new Map(), // kind ('audio'|'video') -> RTCRtpSender
-      screenSenders: [], // RTCRtpSender[]
+      screenSenders: [],
       remoteStreams: new Map(), // streamId -> MediaStream
+      combinedRemoteStream: new MediaStream(), // single reliable stream containing all remote cam/mic tracks
+      restartAttempted: false,
     };
 
     this.peers.set(peerId, entry);
@@ -125,26 +147,21 @@ export class WebRTCMesh {
       }
     };
 
-    pc.onnegotiationneeded = async () => {
-      try {
-        entry.makingOffer = true;
-        await pc.setLocalDescription();
-        this.socket.emit('signal', {
-          targetId: peerId,
-          description: pc.localDescription,
-        });
-      } catch (err) {
-        console.warn('[WebRTCMesh] negotiationneeded error:', err);
-      } finally {
-        entry.makingOffer = false;
-      }
+    pc.onnegotiationneeded = () => {
+      if (entry.suppressNegotiation) return;
+      this.sendOffer(entry);
     };
 
     pc.onconnectionstatechange = () => {
-      this.onConnectionState(peerId, pc.connectionState);
-      if (pc.connectionState === 'failed') {
+      const state = pc.connectionState;
+      this.onConnectionState(peerId, state);
+      if (state === 'connected') {
+        entry.restartAttempted = false;
+      } else if (state === 'failed' && !entry.restartAttempted) {
+        entry.restartAttempted = true;
         try {
           pc.restartIce();
+          this.sendOffer(entry);
         } catch {
           // Ignore if closed
         }
@@ -152,50 +169,80 @@ export class WebRTCMesh {
     };
 
     pc.oniceconnectionstatechange = () => {
-      if (pc.iceConnectionState === 'failed') {
-        try {
-          pc.restartIce();
-        } catch {
-          // Ignore if closed
+      const s = pc.iceConnectionState;
+      if (s === 'connected' || s === 'completed') {
+        this.onConnectionState(peerId, 'connected');
+      } else if (s === 'checking') {
+        this.onConnectionState(peerId, 'connecting');
+      } else if (s === 'disconnected') {
+        this.onConnectionState(peerId, 'disconnected');
+      } else if (s === 'failed') {
+        this.onConnectionState(peerId, 'failed');
+        if (!entry.restartAttempted) {
+          entry.restartAttempted = true;
+          try {
+            pc.restartIce();
+          } catch {
+            // Ignore
+          }
         }
       }
     };
 
     pc.ontrack = (event) => {
-      const stream = event.streams?.[0] || new MediaStream([event.track]);
-      const streamId = stream.id;
-      entry.remoteStreams.set(streamId, stream);
-
+      const incomingTrack = event.track;
+      const incomingStream = event.streams?.[0] || null;
+      const streamId = incomingStream?.id || `track-${incomingTrack.id}`;
       const metaMap = this.streamMetaByPeer.get(peerId);
       const kind = metaMap?.get(streamId) || 'camera';
 
-      this.onPeerStream(peerId, stream, kind);
+      if (kind === 'screen') {
+        const screenStream = incomingStream || new MediaStream([incomingTrack]);
+        entry.remoteStreams.set(streamId, screenStream);
+        this.onPeerStream(peerId, new MediaStream(screenStream.getTracks()), 'screen');
+        return;
+      }
 
-      event.track.onended = () => {
-        const liveTracks = stream.getTracks().filter((t) => t.readyState === 'live');
-        if (liveTracks.length === 0) {
-          entry.remoteStreams.delete(streamId);
-          this.onPeerStreamRemoved(peerId, streamId, metaMap?.get(streamId) || kind);
+      // Replace any older track of the same kind inside combinedRemoteStream
+      const oldTracks = entry.combinedRemoteStream
+        .getTracks()
+        .filter((t) => t.kind === incomingTrack.kind && t.id !== incomingTrack.id);
+      for (const old of oldTracks) {
+        entry.combinedRemoteStream.removeTrack(old);
+      }
+      if (!entry.combinedRemoteStream.getTracks().some((t) => t.id === incomingTrack.id)) {
+        entry.combinedRemoteStream.addTrack(incomingTrack);
+      }
+
+      // Always emit a fresh MediaStream snapshot so React re-renders reliably for both audio & video
+      const emitSnapshot = () => {
+        const live = entry.combinedRemoteStream.getTracks().filter((t) => t.readyState !== 'ended');
+        if (live.length > 0) {
+          this.onPeerStream(peerId, new MediaStream(live), 'camera');
         }
       };
 
-      stream.onremovetrack = () => {
-        const liveTracks = stream.getTracks().filter((t) => t.readyState === 'live');
-        if (liveTracks.length === 0) {
+      entry.remoteStreams.set(streamId, entry.combinedRemoteStream);
+      emitSnapshot();
+
+      incomingTrack.onunmute = emitSnapshot;
+      incomingTrack.onmute = emitSnapshot;
+      incomingTrack.onended = () => {
+        entry.combinedRemoteStream.removeTrack(incomingTrack);
+        const remaining = entry.combinedRemoteStream.getTracks().filter((t) => t.readyState === 'live');
+        if (remaining.length === 0) {
           entry.remoteStreams.delete(streamId);
-          this.onPeerStreamRemoved(peerId, streamId, metaMap?.get(streamId) || kind);
+          this.onPeerStreamRemoved(peerId, streamId, 'camera');
+        } else {
+          emitSnapshot();
         }
       };
     };
 
     // Attach current local camera/mic tracks
     if (this.cameraStream) {
-      this.socket.emit('stream-meta', {
-        streamId: this.cameraStream.id,
-        kind: 'camera',
-        active: true,
-      });
       for (const track of this.cameraStream.getTracks()) {
+        if (track.readyState === 'ended') continue;
         const sender = pc.addTrack(track, this.cameraStream);
         entry.cameraSenders.set(track.kind, sender);
         if (track.kind === 'video') {
@@ -208,14 +255,26 @@ export class WebRTCMesh {
       }
     }
 
-    // Attach active screen share tracks if already sharing when new peer joins
+    // Ensure peer receives audio/video even if this side currently has no local cam or mic
+    if (!entry.cameraSenders.has('audio') && !skipInitialNegotiation) {
+      try {
+        pc.addTransceiver('audio', { direction: 'recvonly' });
+      } catch {
+        // Ignore
+      }
+    }
+    if (!entry.cameraSenders.has('video') && !skipInitialNegotiation) {
+      try {
+        pc.addTransceiver('video', { direction: 'recvonly' });
+      } catch {
+        // Ignore
+      }
+    }
+
+    // Attach active screen share if already sharing
     if (this.screenStream) {
-      this.socket.emit('stream-meta', {
-        streamId: this.screenStream.id,
-        kind: 'screen',
-        active: true,
-      });
       for (const track of this.screenStream.getTracks()) {
+        if (track.readyState === 'ended') continue;
         const sender = pc.addTrack(track, this.screenStream);
         entry.screenSenders.push(sender);
         if (track.kind === 'video') {
@@ -233,48 +292,86 @@ export class WebRTCMesh {
   }
 
   /**
-   * Handle incoming SDP description or ICE candidate from signaling.
+   * Handle incoming SDP offer/answer or ICE candidate without glare collisions.
    */
   async handleSignal({ fromId, description, candidate }) {
     if (!fromId) return;
-    const entry = this.getOrCreatePeer(fromId);
+    const isIncomingOffer = Boolean(description && description.type === 'offer');
+    const entry = this.getOrCreatePeer(fromId, { skipInitialNegotiation: isIncomingOffer });
     const { pc } = entry;
 
     try {
       if (description) {
+        if (isIncomingOffer) {
+          entry.suppressNegotiation = true;
+        }
+
         const readyForOffer =
           !entry.makingOffer &&
           (pc.signalingState === 'stable' || entry.isSettingRemoteAnswerPending);
-        const offerCollision = description.type === 'offer' && !readyForOffer;
+        const offerCollision = isIncomingOffer && !readyForOffer;
 
         entry.ignoreOffer = !entry.polite && offerCollision;
-        if (entry.ignoreOffer) return;
+        if (entry.ignoreOffer) {
+          entry.suppressNegotiation = false;
+          return;
+        }
+
+        if (offerCollision && entry.polite) {
+          await pc.setLocalDescription({ type: 'rollback' });
+        }
 
         entry.isSettingRemoteAnswerPending = description.type === 'answer';
-        await pc.setRemoteDescription(description);
+        await pc.setRemoteDescription(new RTCSessionDescription(description));
         entry.isSettingRemoteAnswerPending = false;
 
-        // Flush any buffered ICE candidates
+        // Flush queued ICE candidates now that remoteDescription is set
         while (entry.pendingCandidates.length > 0) {
           const queued = entry.pendingCandidates.shift();
           try {
-            await pc.addIceCandidate(queued);
+            await pc.addIceCandidate(new RTCIceCandidate(queued));
           } catch {
             // Ignore stale candidates
           }
         }
 
-        if (description.type === 'offer') {
-          await pc.setLocalDescription();
+        if (isIncomingOffer) {
+          // Ensure any local live tracks are attached before creating the answer
+          if (this.cameraStream) {
+            for (const track of this.cameraStream.getTracks()) {
+              if (track.readyState === 'ended') continue;
+              const existingSender = entry.cameraSenders.get(track.kind);
+              if (existingSender) {
+                await existingSender.replaceTrack(track);
+              } else {
+                // Find an existing matching transceiver created by setRemoteDescription
+                const transceiver = pc
+                  .getTransceivers()
+                  .find((t) => t.receiver.track?.kind === track.kind && (!t.sender.track || t.sender.track.readyState === 'ended'));
+                if (transceiver) {
+                  transceiver.direction = 'sendrecv';
+                  await transceiver.sender.replaceTrack(track);
+                  entry.cameraSenders.set(track.kind, transceiver.sender);
+                } else {
+                  const sender = pc.addTrack(track, this.cameraStream);
+                  entry.cameraSenders.set(track.kind, sender);
+                }
+              }
+            }
+          }
+
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
           this.socket.emit('signal', {
             targetId: fromId,
-            description: pc.localDescription,
+            description: pc.localDescription.toJSON ? pc.localDescription.toJSON() : pc.localDescription,
           });
+          entry.suppressNegotiation = false;
         }
       } else if (candidate) {
         if (pc.remoteDescription && pc.remoteDescription.type) {
           try {
-            await pc.addIceCandidate(candidate);
+            await pc.addIceCandidate(new RTCIceCandidate(candidate));
           } catch (err) {
             if (!entry.ignoreOffer) {
               console.warn('[WebRTCMesh] addIceCandidate error:', err);
@@ -286,6 +383,7 @@ export class WebRTCMesh {
       }
     } catch (err) {
       entry.isSettingRemoteAnswerPending = false;
+      entry.suppressNegotiation = false;
       console.warn('[WebRTCMesh] handleSignal error:', err);
     }
   }
@@ -294,40 +392,49 @@ export class WebRTCMesh {
    * Replace or add a local camera/mic track across all active peer connections.
    */
   async replaceCameraTrack(track) {
-    if (!track) return;
+    if (!track || track.readyState === 'ended') return;
 
     if (!this.cameraStream) {
       this.cameraStream = new MediaStream([track]);
     } else {
-      const existingOfKind = this.cameraStream.getTracks().filter((t) => t.kind === track.kind);
+      const existingOfKind = this.cameraStream.getTracks().filter((t) => t.kind === track.kind && t.id !== track.id);
       for (const old of existingOfKind) {
         this.cameraStream.removeTrack(old);
       }
-      this.cameraStream.addTrack(track);
+      if (!this.cameraStream.getTracks().some((t) => t.id === track.id)) {
+        this.cameraStream.addTrack(track);
+      }
     }
-
-    this.socket.emit('stream-meta', {
-      streamId: this.cameraStream.id,
-      kind: 'camera',
-      active: true,
-    });
 
     for (const entry of this.peers.values()) {
       const existingSender = entry.cameraSenders.get(track.kind);
       if (existingSender) {
         await existingSender.replaceTrack(track);
-        if (track.kind === 'video') {
-          await applySenderQuality(existingSender, {
-            kind: 'camera',
-            presetId: this.qualityPreset,
-            contentHint: 'motion',
-          });
+        const matchingTransceiver = entry.pc.getTransceivers().find((t) => t.sender === existingSender);
+        if (matchingTransceiver && matchingTransceiver.direction === 'recvonly') {
+          matchingTransceiver.direction = 'sendrecv';
+          await this.sendOffer(entry);
         }
       } else {
-        const sender = entry.pc.addTrack(track, this.cameraStream);
-        entry.cameraSenders.set(track.kind, sender);
-        if (track.kind === 'video') {
-          await applySenderQuality(sender, {
+        const transceiver = entry.pc
+          .getTransceivers()
+          .find((t) => t.receiver.track?.kind === track.kind && !t.sender.track);
+        if (transceiver) {
+          transceiver.direction = 'sendrecv';
+          await transceiver.sender.replaceTrack(track);
+          entry.cameraSenders.set(track.kind, transceiver.sender);
+          await this.sendOffer(entry);
+        } else {
+          const sender = entry.pc.addTrack(track, this.cameraStream);
+          entry.cameraSenders.set(track.kind, sender);
+          await this.sendOffer(entry);
+        }
+      }
+
+      if (track.kind === 'video') {
+        const s = entry.cameraSenders.get('video');
+        if (s) {
+          await applySenderQuality(s, {
             kind: 'camera',
             presetId: this.qualityPreset,
             contentHint: 'motion',
@@ -337,26 +444,14 @@ export class WebRTCMesh {
     }
   }
 
-  /**
-   * Publish a dedicated screen-share MediaStream (video + optional system audio).
-   */
   async addScreenStream(stream) {
     if (this.screenStream) {
       await this.removeScreenStream();
     }
-
     this.screenStream = stream;
-    this.socket.emit('stream-meta', {
-      streamId: stream.id,
-      kind: 'screen',
-      active: true,
-    });
-
+    this.socket.emit('stream-meta', { streamId: stream.id, kind: 'screen', active: true });
     const videoTrack = stream.getVideoTracks()[0];
-    if (videoTrack) {
-      applyContentHint(videoTrack, this.screenContentHint);
-    }
-
+    if (videoTrack) applyContentHint(videoTrack, this.screenContentHint);
     for (const entry of this.peers.values()) {
       for (const track of stream.getTracks()) {
         const sender = entry.pc.addTrack(track, stream);
@@ -369,37 +464,27 @@ export class WebRTCMesh {
           });
         }
       }
+      await this.sendOffer(entry);
     }
   }
 
-  /**
-   * Remove screen-share senders from all peers and renegotiate cleanly.
-   */
   async removeScreenStream() {
     const stream = this.screenStream;
     this.screenStream = null;
     if (!stream) return null;
-
-    this.socket.emit('stream-meta', {
-      streamId: stream.id,
-      kind: 'screen',
-      active: false,
-    });
-    this.socket.emit('screen-share-stopped', {
-      streamId: stream.id,
-    });
-
+    this.socket.emit('stream-meta', { streamId: stream.id, kind: 'screen', active: false });
+    this.socket.emit('screen-share-stopped', { streamId: stream.id });
     for (const entry of this.peers.values()) {
       for (const sender of entry.screenSenders) {
         try {
           entry.pc.removeTrack(sender);
         } catch {
-          // Ignore if peer already closed
+          // Ignore
         }
       }
       entry.screenSenders = [];
+      await this.sendOffer(entry);
     }
-
     for (const track of stream.getTracks()) {
       try {
         track.stop();
@@ -407,44 +492,28 @@ export class WebRTCMesh {
         // Ignore
       }
     }
-
     return stream.id;
   }
 
-  /**
-   * Update quality preset live for all camera & screen senders.
-   */
   async updateQualityPreset(presetId) {
     this.qualityPreset = presetId;
     for (const entry of this.peers.values()) {
       const camVideoSender = entry.cameraSenders.get('video');
       if (camVideoSender) {
-        await applySenderQuality(camVideoSender, {
-          kind: 'camera',
-          presetId,
-          contentHint: 'motion',
-        });
+        await applySenderQuality(camVideoSender, { kind: 'camera', presetId, contentHint: 'motion' });
       }
       for (const sender of entry.screenSenders) {
         if (sender.track?.kind === 'video') {
-          await applySenderQuality(sender, {
-            kind: 'screen',
-            presetId,
-            contentHint: this.screenContentHint,
-          });
+          await applySenderQuality(sender, { kind: 'screen', presetId, contentHint: this.screenContentHint });
         }
       }
     }
   }
 
-  /**
-   * Update screen-share contentHint live ("detail" for slides/text, "motion" for video/gameplay).
-   */
   async updateScreenContentHint(hint) {
     this.screenContentHint = hint === 'motion' ? 'motion' : 'detail';
     if (this.screenStream) {
-      const videoTrack = this.screenStream.getVideoTracks()[0];
-      applyContentHint(videoTrack, this.screenContentHint);
+      applyContentHint(this.screenStream.getVideoTracks()[0], this.screenContentHint);
     }
     for (const entry of this.peers.values()) {
       for (const sender of entry.screenSenders) {
@@ -486,10 +555,7 @@ export class WebRTCMesh {
     let connectedPeers = 0;
 
     for (const [peerId, entry] of this.peers.entries()) {
-      if (entry.pc.connectionState === 'connected') {
-        connectedPeers += 1;
-      }
-
+      if (entry.pc.connectionState === 'connected') connectedPeers += 1;
       let report;
       try {
         report = await entry.pc.getStats();
@@ -508,7 +574,6 @@ export class WebRTCMesh {
             rttCount += 1;
           }
         }
-
         if (stat.type === 'outbound-rtp' && stat.kind === 'video') {
           peerBytesSent += stat.bytesSent || 0;
           latestTimestamp = Math.max(latestTimestamp, stat.timestamp || 0);
@@ -518,7 +583,6 @@ export class WebRTCMesh {
             sendFps = stat.framesPerSecond || sendFps;
           }
         }
-
         if (stat.type === 'inbound-rtp' && stat.kind === 'video') {
           peerBytesRecv += stat.bytesReceived || 0;
           latestTimestamp = Math.max(latestTimestamp, stat.timestamp || 0);
@@ -535,28 +599,18 @@ export class WebRTCMesh {
           totalRecvBps += Math.max(0, ((peerBytesRecv - prev.bytesReceived) * 8) / dtSec);
         }
       }
-
       if (latestTimestamp > 0) {
-        this.prevBytes.set(peerId, {
-          bytesSent: peerBytesSent,
-          bytesReceived: peerBytesRecv,
-          timestamp: latestTimestamp,
-        });
+        this.prevBytes.set(peerId, { bytesSent: peerBytesSent, bytesReceived: peerBytesRecv, timestamp: latestTimestamp });
       }
     }
 
     const rttMs = rttCount > 0 ? Math.round(rttSum / rttCount) : null;
     const packetLossPct =
       packetsTotal > 0 ? Math.min(100, Number(((packetsLost / packetsTotal) * 100).toFixed(1))) : 0;
-
     let quality = 'good';
-    if (connectedPeers === 0) {
-      quality = 'connecting';
-    } else if ((rttMs !== null && rttMs > 220) || packetLossPct > 6) {
-      quality = 'poor';
-    } else if ((rttMs !== null && rttMs > 110) || packetLossPct > 2) {
-      quality = 'fair';
-    }
+    if (connectedPeers === 0) quality = 'connecting';
+    else if ((rttMs !== null && rttMs > 220) || packetLossPct > 6) quality = 'poor';
+    else if ((rttMs !== null && rttMs > 110) || packetLossPct > 2) quality = 'fair';
 
     this.onStats({
       connectedPeers,
@@ -590,9 +644,7 @@ export class WebRTCMesh {
 
   destroy() {
     clearInterval(this.statsTimer);
-    for (const peerId of Array.from(this.peers.keys())) {
-      this.closePeer(peerId);
-    }
+    for (const peerId of Array.from(this.peers.keys())) this.closePeer(peerId);
     if (this.screenStream) {
       for (const track of this.screenStream.getTracks()) {
         try {
