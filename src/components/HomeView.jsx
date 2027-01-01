@@ -70,10 +70,6 @@ export default function HomeView({ onStartHost, onJoinGuest }) {
     }
 
     if (tab === 'start') {
-      if (!avatar) {
-        setError('Add a profile photo before hosting a call.');
-        return;
-      }
       saveName(nameCheck.value);
       const roomId = generateRoomCode();
       onStartHost({
@@ -241,9 +237,7 @@ export default function HomeView({ onStartHost, onJoinGuest }) {
             <div className="min-w-0 flex-1 space-y-1">
               <div className="flex items-baseline gap-1.5">
                 <span className="text-[13px] font-semibold text-white">Profile photo</span>
-                <span className="text-[11px] text-[#98a4b5]">
-                  {tab === 'start' ? '(required)' : '(optional)'}
-                </span>
+                <span className="text-[11px] text-[#98a4b5]">(optional)</span>
               </div>
               <div className="flex flex-wrap items-center gap-2.5">
                 <button
