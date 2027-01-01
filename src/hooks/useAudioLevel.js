@@ -1,8 +1,23 @@
 import { useState, useEffect } from 'react';
 
+let sharedAudioCtx = null;
+
+function getSharedAudioContext() {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+    try {
+      sharedAudioCtx = new AudioCtx();
+    } catch {
+      return null;
+    }
+  }
+  return sharedAudioCtx;
+}
+
 /**
- * Lightweight client-side audio level meter using Web Audio AnalyserNode.
- * Returns normalized level (0..1) and boolean isSpeaking.
+ * Lightweight client-side audio level meter using a shared Web Audio AnalyserNode.
+ * Avoids hitting mobile Safari's 6-AudioContext limit in group calls.
  */
 export function useAudioLevel(stream, enabled = true, threshold = 0.065) {
   const [state, setState] = useState({ level: 0, isSpeaking: false });
@@ -19,17 +34,15 @@ export function useAudioLevel(stream, enabled = true, threshold = 0.065) {
       return undefined;
     }
 
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return undefined;
+    const ctx = getSharedAudioContext();
+    if (!ctx) return undefined;
 
-    let ctx;
     let source;
     let analyser;
     let rafId;
     let holdTimer = 0;
 
     try {
-      ctx = new AudioCtx();
       source = ctx.createMediaStreamSource(new MediaStream([audioTracks[0]]));
       analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
@@ -44,7 +57,7 @@ export function useAudioLevel(stream, enabled = true, threshold = 0.065) {
 
     const tick = (now) => {
       rafId = requestAnimationFrame(tick);
-      if (now - lastUpdate < 65) return; // ~15fps updates to avoid re-render overhead
+      if (now - lastUpdate < 70) return;
       lastUpdate = now;
 
       if (ctx.state === 'suspended') {
@@ -79,9 +92,8 @@ export function useAudioLevel(stream, enabled = true, threshold = 0.065) {
       try {
         source?.disconnect();
         analyser?.disconnect();
-        ctx?.close();
       } catch {
-        // Ignore cleanup errors
+        // Keep shared AudioContext alive for other tiles
       }
     };
   }, [stream, enabled, threshold]);

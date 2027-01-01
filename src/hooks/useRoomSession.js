@@ -274,6 +274,8 @@ export function useRoomSession({ onCallEnded, onRemoved }) {
       registerCommonListeners(socket);
 
       return new Promise((resolve) => {
+        let activeHostToken = hostToken;
+        let resolvedOnce = false;
         socket.on('connect', () => {
           socket.emit(
             'host-create-room',
@@ -281,16 +283,20 @@ export function useRoomSession({ onCallEnded, onRemoved }) {
               roomId: rid,
               name,
               avatar,
-              hostToken,
+              hostToken: activeHostToken,
               durationMinutes: durationMins,
               startNow,
               media: { audioEnabled, videoEnabled, hasMic, hasCam },
             },
             async (ack) => {
               if (!ack?.ok) {
-                resolve({ ok: false, error: ack?.error || 'Could not create room.' });
+                if (!resolvedOnce) {
+                  resolvedOnce = true;
+                  resolve({ ok: false, error: ack?.error || 'Could not create room.' });
+                }
                 return;
               }
+              activeHostToken = ack.hostToken;
               saveHostSession({ roomId: ack.roomId, hostToken: ack.hostToken });
               setDurationMinutes(ack.durationMinutes || 60);
               setEndsAt(ack.endsAt || null);
@@ -301,7 +307,10 @@ export function useRoomSession({ onCallEnded, onRemoved }) {
                 initialPeers: ack.peers || [],
                 initialBoard: ack.board || EMPTY_BOARD,
               });
-              resolve({ ok: true, started: Boolean(ack.started), endsAt: ack.endsAt });
+              if (!resolvedOnce) {
+                resolvedOnce = true;
+                resolve({ ok: true, started: Boolean(ack.started), endsAt: ack.endsAt });
+              }
             }
           );
         });
