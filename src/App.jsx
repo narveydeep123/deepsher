@@ -5,6 +5,7 @@ import JoinGateView from './components/JoinGateView.jsx';
 import CallRoomView from './components/CallRoomView.jsx';
 import { useRoomSession } from './hooks/useRoomSession.js';
 import { parseRoomInput } from './lib/roomCode.js';
+import { loadHostSession } from './lib/storage.js';
 
 function readInitialRoute() {
   const path = window.location.pathname || '/';
@@ -12,6 +13,14 @@ function readInitialRoute() {
   if (match) {
     const code = parseRoomInput(match[1]);
     if (code) return { view: 'join', roomId: code };
+  }
+  if (/^\/host\/?$/i.test(path)) {
+    const saved = loadHostSession();
+    if (saved?.roomId) {
+      window.history.replaceState({}, '', `/join/${saved.roomId}`);
+      return { view: 'join', roomId: saved.roomId };
+    }
+    window.history.replaceState({}, '', '/');
   }
   return { view: 'home', roomId: null };
 }
