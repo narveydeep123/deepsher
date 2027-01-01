@@ -161,7 +161,7 @@ export default function AnnotationBoard({
   };
 
   const handlePointerDown = (e) => {
-    if (readOnly) return;
+    if (readOnly || !drawOpen) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     const pt = getBoardPoint(e);
 
@@ -172,12 +172,13 @@ export default function AnnotationBoard({
     }
 
     if (tool === 'eraser') {
-      // Erase nearest element under cursor
-      const next = elements.filter((el) => !hitTest(el, pt));
-      if (next.length !== elements.length) {
-        commitElements(next);
+      // Snapshot before erasing so Undo restores cleanly
+      const before = elementsRef.current;
+      const next = before.filter((el) => !hitTest(el, pt));
+      setDragState({ type: 'erasing', before, working: next, changed: next.length !== before.length });
+      if (next.length !== before.length) {
+        setActiveElement(null);
       }
-      setDragState({ type: 'erasing' });
       e.currentTarget.setPointerCapture?.(e.pointerId);
       return;
     }
@@ -207,7 +208,15 @@ export default function AnnotationBoard({
     if (tool === 'select') {
       const target = [...elements].reverse().find((el) => hitTest(el, pt));
       if (target) {
-        setDragState({ type: 'move', id: target.id, startPt: pt, origEl: target });
+        setDragState({
+          type: 'move',
+          id: target.id,
+          startPt: pt,
+          origEl: target,
+          before: elementsRef.current,
+          working: elementsRef.current,
+          changed: false,
+        });
         e.currentTarget.setPointerCapture?.(e.pointerId);
       }
       return;
@@ -250,9 +259,10 @@ export default function AnnotationBoard({
     const pt = getBoardPoint(e);
 
     if (dragState.type === 'erasing') {
-      const next = elementsRef.current.filter((el) => !hitTest(el, pt));
-      if (next.length !== elementsRef.current.length) {
-        onElementsChange(next);
+      const current = dragState.working || elementsRef.current;
+      const next = current.filter((el) => !hitTest(el, pt));
+      if (next.length !== current.length) {
+        setDragState((prev) => (prev ? { ...prev, working: next, changed: true } : null));
       }
       return;
     }
@@ -261,7 +271,10 @@ export default function AnnotationBoard({
       const dx = pt.x - dragState.startPt.x;
       const dy = pt.y - dragState.startPt.y;
       const moved = shiftElement(dragState.origEl, dx, dy);
-      onElementsChange(elementsRef.current.map((el) => (el.id === moved.id ? moved : el)));
+      const next = (dragState.before || elementsRef.current).map((el) =>
+        el.id === moved.id ? moved : el
+      );
+      setDragState((prev) => (prev ? { ...prev, working: next, changed: Math.abs(dx) > 1 || Math.abs(dy) > 1 } : null));
       return;
     }
 
@@ -291,6 +304,12 @@ export default function AnnotationBoard({
   const handlePointerUp = () => {
     if (dragState?.type === 'draw' && activeElement) {
       commitElements([...elementsRef.current, activeElement]);
+    } else if ((dragState?.type === 'erasing' || dragState?.type === 'move') && dragState.changed) {
+      setHistory((prev) => ({
+        past: [...prev.past.slice(-25), dragState.before],
+        future: [],
+      }));
+      onElementsChange(dragState.working);
     }
     setActiveElement(null);
     setDragState(null);
@@ -380,13 +399,20 @@ export default function AnnotationBoard({
     }
 
     const mime = format === 'jpeg' ? 'image/jpeg' : 'image/png';
+    const num = mode === 'images' ? imageIndex + 1 : pageIndex + 1;
+    const label = mode === 'images' ? 'slide' : 'page';
     const link = document.createElement('a');
-    link.download = `deepu-sher-${mode}-page-${pageIndex + 1}.${format === 'jpeg' ? 'jpg' : 'png'}`;
+    link.download = `deepu-sher-${mode}-${label}-${num}.${format === 'jpeg' ? 'jpg' : 'png'}`;
     link.href = canvas.toDataURL(mime, 0.92);
     link.click();
   };
 
-  const renderedElements = activeElement ? [...elements, activeElement] : elements;
+  const renderedElements =
+    dragState && (dragState.type === 'move' || dragState.type === 'erasing') && dragState.working
+      ? dragState.working
+      : activeElement
+        ? [...elements, activeElement]
+        : elements;
   const activeSlide = imageSlides[imageIndex] || null;
   const canAnnotate =
     !readOnly &&
@@ -496,6 +522,8 @@ export default function AnnotationBoard({
               type="button"
               onClick={handleEraseAll}
               disabled={!canAnnotate || elements.length === 0}
+              aria-label="Erase all annotations"
+              title="Erase All"
               className="focus-ring inline-flex items-center gap-1.5 rounded-[9px] border border-white/[0.1] bg-white/[0.04] hover:bg-rose-500/20 px-2.5 py-1.5 text-[12px] font-medium text-[#f4f6f8] transition disabled:opacity-35"
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -520,6 +548,8 @@ export default function AnnotationBoard({
               <button
                 type="button"
                 onClick={() => setExportOpen((v) => !v)}
+                aria-label="Export board image"
+                title="Export"
                 className="focus-ring inline-flex items-center gap-1.5 rounded-[9px] border border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.1] px-2.5 py-1.5 text-[12px] font-medium text-[#f4f6f8] transition"
               >
                 <Download className="h-3.5 w-3.5" />
@@ -598,7 +628,7 @@ export default function AnnotationBoard({
             />
           </div>
 
-          <span className="h-5 w-px bg-white/10" />
+          <span className="hidden sm:block h-5 w-px bg-white/10" />
 
           {/* 3 Stroke Widths */}
           <div className="flex items-center gap-1">
@@ -622,7 +652,7 @@ export default function AnnotationBoard({
             ))}
           </div>
 
-          <span className="h-5 w-px bg-white/10" />
+          <span className="hidden sm:block h-5 w-px bg-white/10" />
 
           {/* 7 Color Swatches + Custom Color Picker */}
           <div className="flex items-center gap-1.5">
@@ -757,7 +787,7 @@ export default function AnnotationBoard({
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
               className={`absolute inset-0 h-full w-full touch-none ${
-                readOnly
+                readOnly || !drawOpen
                   ? 'pointer-events-none cursor-default'
                   : tool === 'hand'
                     ? 'cursor-grab active:cursor-grabbing'

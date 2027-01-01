@@ -147,7 +147,7 @@ export default function ImageLibraryModal({
                 type="button"
                 onClick={() => {
                   onSaveLibrary(draft);
-                  onInsertImage(selectedImage);
+                  onInsertImage(selectedImage, draft);
                   onClose();
                 }}
                 className="focus-ring inline-flex items-center gap-1.5 rounded-[10px] border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 px-3 py-2 text-[12.5px] font-semibold text-emerald-200 transition"

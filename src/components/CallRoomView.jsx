@@ -180,14 +180,13 @@ export default function CallRoomView({
     }
   };
 
-  const handleInsertFromLibrary = (imageItem) => {
+  const handleInsertFromLibrary = (imageItem, nextLibrary = null) => {
+    const baseList = Array.isArray(nextLibrary) ? nextLibrary : libraryImages;
     if (mode === 'explain') {
       setPendingInsertImage(imageItem);
     } else if (mode === 'images') {
-      const idx = libraryImages.findIndex((i) => i.id === imageItem.id);
-      const slides = libraryImages.some((i) => i.id === imageItem.id)
-        ? libraryImages
-        : [...libraryImages, imageItem];
+      const idx = baseList.findIndex((i) => i.id === imageItem.id);
+      const slides = idx >= 0 ? baseList : [...baseList, imageItem];
       onUpdateImageSlides(slides, idx >= 0 ? idx : slides.length - 1);
     }
   };
@@ -313,6 +312,8 @@ export default function CallRoomView({
             <button
               type="button"
               onClick={() => setImagesOpen(true)}
+              aria-label="Add image"
+              title="Add image"
               className="focus-ring inline-flex items-center gap-1 rounded-[10px] bg-[#2563d9] hover:bg-blue-500 px-3 py-1.5 text-[12px] font-semibold text-white transition"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -448,7 +449,7 @@ export default function CallRoomView({
                   speakerDeviceId={selectedSpeakerDeviceId}
                   connectionState={p.connectionState}
                   compact
-                  className="aspect-square h-full lg:h-auto lg:w-full shrink-0"
+                  className="aspect-[4/3] sm:aspect-square h-full lg:h-auto lg:w-full min-w-[136px] shrink-0"
                 />
               ))}
             </div>
