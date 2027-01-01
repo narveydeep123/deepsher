@@ -170,6 +170,7 @@ export default function App() {
         isHost={session.isHost}
         endsAt={session.endsAt}
         durationMinutes={session.durationMinutes}
+        turnConfigured={session.turnConfigured}
         participants={session.participants}
         waiting={session.waiting}
         board={session.board}
