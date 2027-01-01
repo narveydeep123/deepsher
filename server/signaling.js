@@ -492,20 +492,20 @@ export function attachSignaling(io, { maxParticipants = 10 } = {}) {
       });
     });
 
-    // Call mode sync ("Changes for everyone")
+    // Call mode sync ("Changes for everyone" — HOST ONLY)
     socket.on('call-mode-change', (payload = {}) => {
       const roomId = socket.data.roomId;
       const room = roomId ? rooms.get(roomId) : null;
-      if (!room || !VALID_MODES.has(payload.mode)) return;
+      if (!room || !socket.data.isHost || !VALID_MODES.has(payload.mode)) return;
       room.board.mode = payload.mode;
       io.to(roomId).emit('call-mode-changed', { mode: payload.mode, by: socket.id });
     });
 
-    // Annotation board state sync
+    // Annotation board state sync (HOST ONLY)
     socket.on('board-page-change', (payload = {}) => {
       const roomId = socket.data.roomId;
       const room = roomId ? rooms.get(roomId) : null;
-      if (!room) return;
+      if (!room || !socket.data.isHost) return;
       const page = Math.max(0, Math.min(4, Number(payload.page) || 0));
       if (payload.kind === 'letterhead') {
         room.board.letterheadPage = page;
@@ -521,7 +521,7 @@ export function attachSignaling(io, { maxParticipants = 10 } = {}) {
     socket.on('board-elements-sync', (payload = {}) => {
       const roomId = socket.data.roomId;
       const room = roomId ? rooms.get(roomId) : null;
-      if (!room || !Array.isArray(payload.elements)) return;
+      if (!room || !socket.data.isHost || !Array.isArray(payload.elements)) return;
       const kind = payload.kind;
       const elements = payload.elements.slice(0, 600);
 
@@ -546,7 +546,7 @@ export function attachSignaling(io, { maxParticipants = 10 } = {}) {
     socket.on('board-letterhead-image', (payload = {}) => {
       const roomId = socket.data.roomId;
       const room = roomId ? rooms.get(roomId) : null;
-      if (!room) return;
+      if (!room || !socket.data.isHost) return;
       const dataUrl = payload.dataUrl === null ? null : sanitizeImageData(payload.dataUrl);
       if (payload.dataUrl !== null && !dataUrl) return;
       room.board.letterheadImage = dataUrl;
@@ -556,7 +556,7 @@ export function attachSignaling(io, { maxParticipants = 10 } = {}) {
     socket.on('board-images-update', (payload = {}) => {
       const roomId = socket.data.roomId;
       const room = roomId ? rooms.get(roomId) : null;
-      if (!room) return;
+      if (!room || !socket.data.isHost) return;
 
       if (Array.isArray(payload.slides)) {
         const safeSlides = [];
@@ -587,7 +587,7 @@ export function attachSignaling(io, { maxParticipants = 10 } = {}) {
     socket.on('board-images-index', (payload = {}) => {
       const roomId = socket.data.roomId;
       const room = roomId ? rooms.get(roomId) : null;
-      if (!room) return;
+      if (!room || !socket.data.isHost) return;
       const maxIdx = Math.max(0, room.board.imageBoardSlides.length - 1);
       const index = Math.max(0, Math.min(maxIdx, Number(payload.index) || 0));
       room.board.imageBoardIndex = index;
