@@ -13,7 +13,7 @@ export default function ParticipantsPanel({
 }) {
   return (
     <aside
-      className="animate-drawer-in fixed right-0 top-0 bottom-0 z-40 w-full max-w-[340px] flex flex-col bg-[#141923]/95 backdrop-blur-2xl border-l border-white/[0.1] shadow-2xl"
+      className="animate-drawer-in fixed right-0 top-0 bottom-0 z-40 w-full max-w-[340px] flex flex-col bg-[#141923] border-l border-white/[0.12] shadow-2xl"
       aria-label="Participants"
     >
       {/* Header */}

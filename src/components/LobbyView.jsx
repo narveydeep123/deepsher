@@ -205,12 +205,12 @@ export default function LobbyView({
       </div>
 
       {/* Centered Lobby Stack */}
-      <main className="relative z-10 flex-1 flex items-center justify-center px-4 pb-10">
-        <div className="w-full max-w-[430px] flex flex-col items-center gap-5 animate-card-enter">
+      <main className="relative z-10 flex-1 flex items-center justify-center px-4 pb-6">
+        <div className="w-full max-w-[420px] flex flex-col items-center gap-3.5 animate-card-enter">
           {/* Header */}
-          <div className="text-center space-y-2">
-            <div className="text-[12.5px] font-medium text-[#9aa3ad]">Meeting host</div>
-            <h1 className="text-[28px] font-bold tracking-tight text-[#f4f6f8] leading-tight">
+          <div className="text-center space-y-1.5">
+            <div className="text-[12px] font-medium text-[#9aa3ad]">Meeting host</div>
+            <h1 className="text-[24px] font-bold tracking-tight text-[#f4f6f8] leading-tight">
               {name}
             </h1>
             <div className="inline-flex items-center gap-2 rounded-full border border-[#38567c] bg-[#1a2a41] px-3.5 py-1 text-[12px] font-medium text-[#c0d9ff]">
@@ -220,7 +220,7 @@ export default function LobbyView({
           </div>
 
           {/* Square Video Preview */}
-          <div className="relative h-[300px] w-[300px] sm:h-[320px] sm:w-[320px] overflow-hidden rounded-[18px] border border-white/[0.1] bg-[#1a1d22] shadow-xl">
+          <div className="relative h-[230px] w-[230px] sm:h-[250px] sm:w-[250px] overflow-hidden rounded-[18px] border border-white/[0.1] bg-[#1a1d22] shadow-xl">
             {hasCam && videoEnabled && stream ? (
               <video
                 ref={videoRef}
