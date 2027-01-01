@@ -89,6 +89,7 @@ export default function LobbyView({
       });
 
       onPreviewStateChange?.({
+        stream: res.stream,
         audioEnabled: nextAudio,
         videoEnabled: nextVideo,
         hasMic: res.hasMic,

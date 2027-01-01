@@ -1,5 +1,5 @@
-import React, { useEffect, useRef } from 'react';
-import { Mic, MicOff } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Mic, MicOff, Volume2 } from 'lucide-react';
 import Avatar from './Avatar.jsx';
 import { useAudioLevel } from '../hooks/useAudioLevel.js';
 import { applyAudioSink } from '../lib/media.js';
@@ -13,29 +13,111 @@ export default function CallTile({
   audioEnabled = false,
   videoEnabled = false,
   speakerDeviceId = '',
+  connectionState = 'connected',
   compact = false,
   className = '',
 }) {
   const videoRef = useRef(null);
+  const [audioBlocked, setAudioBlocked] = useState(false);
+  const [trackRevision, setTrackRevision] = useState(0);
+
   const { isSpeaking } = useAudioLevel(stream, audioEnabled);
 
+  // Attach stream to <video> and explicitly play (handles mobile autoplay restrictions)
   useEffect(() => {
     const el = videoRef.current;
-    if (!el) return;
-    if (el.srcObject !== stream) {
-      el.srcObject = stream || null;
+    if (!el) return undefined;
+
+    el.srcObject = stream || null;
+
+    const bump = () => setTrackRevision((v) => v + 1);
+
+    if (stream) {
+      if (!isSelf && speakerDeviceId) {
+        applyAudioSink(el, speakerDeviceId);
+      }
+
+      const playMedia = () => {
+        const p = el.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            setAudioBlocked(false);
+          }).catch(() => {
+            // Browser blocked autoplay with audio — show one-tap unlock pill
+            if (!isSelf) {
+              setAudioBlocked(true);
+            }
+          });
+        }
+      };
+
+      playMedia();
+
+      const onAddTrack = (ev) => {
+        bump();
+        playMedia();
+        if (ev.track) {
+          ev.track.addEventListener('unmute', bump);
+          ev.track.addEventListener('mute', bump);
+          ev.track.addEventListener('ended', bump);
+        }
+      };
+
+      const onRemoveTrack = () => bump();
+
+      stream.addEventListener('addtrack', onAddTrack);
+      stream.addEventListener('removetrack', onRemoveTrack);
+
+      const tracks = stream.getTracks();
+      tracks.forEach((t) => {
+        t.addEventListener('unmute', bump);
+        t.addEventListener('mute', bump);
+        t.addEventListener('ended', bump);
+      });
+
+      return () => {
+        stream.removeEventListener('addtrack', onAddTrack);
+        stream.removeEventListener('removetrack', onRemoveTrack);
+        tracks.forEach((t) => {
+          t.removeEventListener('unmute', bump);
+          t.removeEventListener('mute', bump);
+          t.removeEventListener('ended', bump);
+        });
+      };
     }
-    if (stream && !isSelf && speakerDeviceId) {
-      applyAudioSink(el, speakerDeviceId);
-    }
+
+    return undefined;
   }, [stream, isSelf, speakerDeviceId]);
 
-  const hasLiveVideo =
-    Boolean(stream) &&
-    videoEnabled &&
-    stream.getVideoTracks().some((t) => t.readyState === 'live' && t.enabled);
+  const handleUnlockAudio = () => {
+    const el = videoRef.current;
+    if (!el) return;
+    el.muted = false;
+    el.play()
+      .then(() => setAudioBlocked(false))
+      .catch(() => {});
+  };
+
+  // For remote peers, show video whenever a live video track exists (even if signaling state lags slightly)
+  const liveVideoTrack = stream
+    ? stream.getVideoTracks().find((t) => t.readyState === 'live')
+    : null;
+  const hasLiveVideo = isSelf
+    ? Boolean(liveVideoTrack && videoEnabled && liveVideoTrack.enabled)
+    : Boolean(liveVideoTrack && liveVideoTrack.enabled && (videoEnabled || !liveVideoTrack.muted));
+
+  // Keep trackRevision referenced so React re-evaluates track state changes
+  void trackRevision;
 
   const isActiveBorder = isSpeaking && audioEnabled;
+
+  const showConnBadge =
+    !isSelf &&
+    !hasLiveVideo &&
+    (connectionState === 'connecting' ||
+      connectionState === 'new' ||
+      connectionState === 'disconnected' ||
+      connectionState === 'failed');
 
   return (
     <div
@@ -56,9 +138,36 @@ export default function CallTile({
       />
 
       {!hasLiveVideo && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#1a1d22]">
-          <Avatar name={name} src={avatar} size={compact ? 54 : 96} />
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#1a1d22]">
+          <Avatar name={name} src={avatar} size={compact ? 52 : 96} />
+          {showConnBadge && (
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-medium ${
+                connectionState === 'failed'
+                  ? 'bg-rose-500/20 text-rose-200 border border-rose-400/30'
+                  : 'bg-blue-500/15 text-blue-200 border border-blue-400/25 animate-pulse'
+              }`}
+            >
+              {connectionState === 'failed'
+                ? 'Connection blocked'
+                : connectionState === 'disconnected'
+                  ? 'Reconnecting…'
+                  : 'Connecting…'}
+            </span>
+          )}
         </div>
+      )}
+
+      {/* One-tap Audio Unlock Pill if browser blocks autoplay */}
+      {!isSelf && audioBlocked && (
+        <button
+          type="button"
+          onClick={handleUnlockAudio}
+          className="focus-ring absolute top-3 right-3 inline-flex items-center gap-1.5 rounded-full bg-amber-500/90 hover:bg-amber-400 px-3 py-1.5 text-[11px] font-bold text-slate-950 shadow-lg transition animate-bounce"
+        >
+          <Volume2 className="h-3.5 w-3.5" />
+          Tap for audio
+        </button>
       )}
 
       {/* Frosted bottom-left video chip */}

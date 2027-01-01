@@ -51,6 +51,7 @@ export default function AnnotationBoard({
   imageIndex = 0,
   zoom = 1,
   toolbarVisible = true,
+  readOnly = false,
   onPageChange,
   onElementsChange,
   onUploadLetterhead,
@@ -160,6 +161,7 @@ export default function AnnotationBoard({
   };
 
   const handlePointerDown = (e) => {
+    if (readOnly) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     const pt = getBoardPoint(e);
 
@@ -387,12 +389,15 @@ export default function AnnotationBoard({
   const renderedElements = activeElement ? [...elements, activeElement] : elements;
   const activeSlide = imageSlides[imageIndex] || null;
   const canAnnotate =
-    mode === 'explain' || (mode === 'letterhead' && Boolean(letterheadImage)) || (mode === 'images' && Boolean(activeSlide));
+    !readOnly &&
+    (mode === 'explain' ||
+      (mode === 'letterhead' && Boolean(letterheadImage)) ||
+      (mode === 'images' && Boolean(activeSlide)));
 
   return (
     <div className="relative h-full w-full flex flex-col overflow-hidden rounded-[16px] border border-white/[0.1]">
-      {/* Annotation Top Toolbar (Explain & Letterhead, plus Image Board when slides exist) */}
-      {toolbarVisible && (mode !== 'images' || activeSlide) && (
+      {/* Annotation Top Toolbar (HOST ONLY) */}
+      {!readOnly && toolbarVisible && (mode !== 'images' || activeSlide) && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-[#1a1f27] border-b border-white/[0.1] z-20">
           {/* Left: Undo / Redo */}
           <div className="flex items-center gap-1">
@@ -544,8 +549,8 @@ export default function AnnotationBoard({
         </div>
       )}
 
-      {/* Expanded Draw Tools Bar */}
-      {toolbarVisible && drawOpen && canAnnotate && (
+      {/* Expanded Draw Tools Bar (HOST ONLY) */}
+      {!readOnly && toolbarVisible && drawOpen && canAnnotate && (
         <div className="flex flex-wrap items-center justify-center gap-2 px-3 py-2 bg-[#161b23] border-b border-white/[0.08] z-20 animate-fade-in">
           <div className="flex items-center gap-1">
             {[
@@ -661,26 +666,34 @@ export default function AnnotationBoard({
             <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-[#2563d9]">
               <FileUp className="h-6 w-6" />
             </div>
-            <h3 className="text-[17px] font-bold text-slate-900">Add your Letterhead</h3>
+            <h3 className="text-[17px] font-bold text-slate-900">
+              {readOnly ? 'Letterhead' : 'Add your Letterhead'}
+            </h3>
             <p className="text-[13px] text-slate-500">
-              Upload your letterhead to start writing on it.
+              {readOnly
+                ? 'Waiting for the host to upload a letterhead…'
+                : 'Upload your letterhead to start writing on it.'}
             </p>
-            <button
-              type="button"
-              onClick={() => letterheadInputRef.current?.click()}
-              className="focus-ring mt-1 inline-flex items-center gap-1.5 rounded-full bg-[#2563d9] hover:bg-blue-700 px-5 py-2.5 text-[13px] font-semibold text-white transition"
-            >
-              <Plus className="h-4 w-4" />
-              Import Letterhead
-            </button>
-            <span className="text-[11px] text-slate-400">Recommended size: A4 (Portrait)</span>
-            <input
-              ref={letterheadInputRef}
-              type="file"
-              accept="image/*"
-              onChange={handleUploadLetterheadFile}
-              className="hidden"
-            />
+            {!readOnly && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => letterheadInputRef.current?.click()}
+                  className="focus-ring mt-1 inline-flex items-center gap-1.5 rounded-full bg-[#2563d9] hover:bg-blue-700 px-5 py-2.5 text-[13px] font-semibold text-white transition"
+                >
+                  <Plus className="h-4 w-4" />
+                  Import Letterhead
+                </button>
+                <span className="text-[11px] text-slate-400">Recommended size: A4 (Portrait)</span>
+                <input
+                  ref={letterheadInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleUploadLetterheadFile}
+                  className="hidden"
+                />
+              </>
+            )}
           </div>
         ) : mode === 'images' && !activeSlide ? (
           <div className="w-full max-w-[440px] rounded-[18px] bg-[#10141c] border border-white/[0.1] px-6 py-12 text-center flex flex-col items-center gap-3">
@@ -689,16 +702,20 @@ export default function AnnotationBoard({
             </div>
             <h3 className="text-[16px] font-semibold text-[#f4f6f8]">Image Board</h3>
             <p className="text-[13px] text-[#9aa3ad]">
-              Select images from your library to display and annotate together.
+              {readOnly
+                ? 'Waiting for the host to share an image…'
+                : 'Select images from your library to display and annotate together.'}
             </p>
-            <button
-              type="button"
-              onClick={onOpenImageLibrary}
-              className="focus-ring mt-1 inline-flex items-center gap-1.5 rounded-full bg-[#2563b9] hover:bg-blue-600 px-5 py-2.5 text-[13px] font-semibold text-white transition"
-            >
-              <Plus className="h-4 w-4" />
-              Add image
-            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                onClick={onOpenImageLibrary}
+                className="focus-ring mt-1 inline-flex items-center gap-1.5 rounded-full bg-[#2563b9] hover:bg-blue-600 px-5 py-2.5 text-[13px] font-semibold text-white transition"
+              >
+                <Plus className="h-4 w-4" />
+                Add image
+              </button>
+            )}
           </div>
         ) : (
           <div
@@ -740,13 +757,15 @@ export default function AnnotationBoard({
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
               className={`absolute inset-0 h-full w-full touch-none ${
-                tool === 'hand'
-                  ? 'cursor-grab active:cursor-grabbing'
-                  : tool === 'select'
-                    ? 'cursor-default'
-                    : tool === 'text'
-                      ? 'cursor-text'
-                      : 'cursor-crosshair'
+                readOnly
+                  ? 'pointer-events-none cursor-default'
+                  : tool === 'hand'
+                    ? 'cursor-grab active:cursor-grabbing'
+                    : tool === 'select'
+                      ? 'cursor-default'
+                      : tool === 'text'
+                        ? 'cursor-text'
+                        : 'cursor-crosshair'
               }`}
             >
               <defs>
@@ -872,8 +891,15 @@ export default function AnnotationBoard({
           </div>
         )}
 
-        {/* Image Board Floating Slide Arrows */}
-        {mode === 'images' && imageSlides.length > 1 && (
+        {/* Read-only Indicator Pill for Guests */}
+        {readOnly && (
+          <div className="pointer-events-none absolute top-3 left-3 inline-flex items-center gap-1.5 rounded-full bg-black/65 backdrop-blur-md border border-white/15 px-3 py-1 text-[11px] font-semibold text-slate-100 shadow">
+            View only · Host controls this board
+          </div>
+        )}
+
+        {/* Image Board Floating Slide Arrows (HOST ONLY) */}
+        {!readOnly && mode === 'images' && imageSlides.length > 1 && (
           <>
             <button
               type="button"

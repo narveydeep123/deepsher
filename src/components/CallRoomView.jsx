@@ -74,6 +74,7 @@ export default function CallRoomView({
   isHost,
   endsAt,
   durationMinutes = 60,
+  turnConfigured = false,
   participants = [],
   waiting = [],
   board,
@@ -151,8 +152,9 @@ export default function CallRoomView({
 
   const mode = board?.mode || 'video';
   const showBoard = mode !== 'video';
-  const showZoomAndHide = mode === 'explain' || mode === 'letterhead';
-  const showImageButton = mode === 'explain' || mode === 'images';
+  const showZoomAndHide = isHost && (mode === 'explain' || mode === 'letterhead');
+  const showImageButton = isHost && (mode === 'explain' || mode === 'images');
+  const hasFailedPeer = participants.some((p) => !p.isSelf && p.connectionState === 'failed');
 
   const msRemaining = endsAt
     ? Math.max(0, endsAt - now)
@@ -301,6 +303,12 @@ export default function CallRoomView({
             </div>
           )}
 
+          {!isHost && showBoard && (
+            <span className="hidden sm:inline-flex items-center rounded-full border border-white/15 bg-white/[0.06] px-2.5 py-1 text-[11px] font-medium text-[#cbd5e1]">
+              View only
+            </span>
+          )}
+
           {showImageButton && (
             <button
               type="button"
@@ -339,6 +347,13 @@ export default function CallRoomView({
         </div>
       </header>
 
+      {/* NAT/TURN Hint Banner when direct P2P fails */}
+      {hasFailedPeer && !turnConfigured && (
+        <div className="bg-amber-500/15 border-b border-amber-400/25 px-4 py-1.5 text-center text-[11.5px] text-amber-100">
+          Direct audio/video connection blocked by network/mobile data. Try same Wi-Fi, or add free TURN credentials in Render Environment Variables (<code className="font-mono">TURN_URL</code>).
+        </div>
+      )}
+
       {/* Main Stage */}
       <main className="relative z-10 flex-1 min-h-0 overflow-hidden p-3 sm:p-4">
         {!showBoard ? (
@@ -354,6 +369,7 @@ export default function CallRoomView({
                 audioEnabled={participants[0].audioEnabled}
                 videoEnabled={participants[0].videoEnabled}
                 speakerDeviceId={selectedSpeakerDeviceId}
+                connectionState={participants[0].connectionState}
                 className="w-full max-w-[440px] aspect-square max-h-full"
               />
             ) : (
@@ -377,6 +393,7 @@ export default function CallRoomView({
                     audioEnabled={p.audioEnabled}
                     videoEnabled={p.videoEnabled}
                     speakerDeviceId={selectedSpeakerDeviceId}
+                    connectionState={p.connectionState}
                     className="w-full max-w-[420px] aspect-square max-h-full"
                   />
                 ))}
@@ -396,6 +413,7 @@ export default function CallRoomView({
                 imageIndex={board.imageBoardIndex || 0}
                 zoom={zoom}
                 toolbarVisible={toolbarVisible}
+                readOnly={!isHost}
                 onPageChange={(page) =>
                   onBoardPageChange(mode === 'letterhead' ? 'letterhead' : 'explain', page)
                 }
@@ -428,6 +446,7 @@ export default function CallRoomView({
                   audioEnabled={p.audioEnabled}
                   videoEnabled={p.videoEnabled}
                   speakerDeviceId={selectedSpeakerDeviceId}
+                  connectionState={p.connectionState}
                   compact
                   className="aspect-square h-full lg:h-auto lg:w-full shrink-0"
                 />
@@ -455,67 +474,69 @@ export default function CallRoomView({
           off={!videoEnabled && hasCam}
         />
 
-        {/* 3. Call Mode Selector */}
-        <div ref={modeMenuRef} className="relative">
-          <button
-            type="button"
-            onClick={() => setModeMenuOpen((v) => !v)}
-            className="focus-ring flex flex-col items-center justify-center gap-1 rounded-[12px] px-3 sm:px-4 py-1.5 hover:bg-white/[0.06] transition min-w-[74px]"
-          >
-            <span className="inline-flex items-center gap-1 text-[#f4f6f8]">
-              <activeModeObj.icon className="h-5 w-5 text-[#3b82f6]" />
-              {modeMenuOpen ? (
-                <ChevronDown className="h-3.5 w-3.5 text-[#9aa3ad]" />
-              ) : (
-                <ChevronUp className="h-3.5 w-3.5 text-[#9aa3ad]" />
-              )}
-            </span>
-            <span className="text-[11px] font-medium text-[#cbd5e1] whitespace-nowrap">
-              {activeModeObj.title}
-            </span>
-          </button>
+        {/* 3. Call Mode Selector (HOST ONLY) */}
+        {isHost && (
+          <div ref={modeMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setModeMenuOpen((v) => !v)}
+              className="focus-ring flex flex-col items-center justify-center gap-1 rounded-[12px] px-3 sm:px-4 py-1.5 hover:bg-white/[0.06] transition min-w-[74px]"
+            >
+              <span className="inline-flex items-center gap-1 text-[#f4f6f8]">
+                <activeModeObj.icon className="h-5 w-5 text-[#3b82f6]" />
+                {modeMenuOpen ? (
+                  <ChevronDown className="h-3.5 w-3.5 text-[#9aa3ad]" />
+                ) : (
+                  <ChevronUp className="h-3.5 w-3.5 text-[#9aa3ad]" />
+                )}
+              </span>
+              <span className="text-[11px] font-medium text-[#cbd5e1] whitespace-nowrap">
+                {activeModeObj.title}
+              </span>
+            </button>
 
-          {modeMenuOpen && (
-            <div className="popover-surface absolute bottom-[68px] left-1/2 -translate-x-1/2 z-40 w-[290px] rounded-[16px] p-2">
-              <div className="px-3 py-2 border-b border-white/[0.08]">
-                <div className="text-[12.5px] font-semibold text-[#f4f6f8]">Call mode</div>
-                <div className="text-[11px] text-[#9aa3ad]">Changes for everyone</div>
-              </div>
-              <div className="pt-1.5 space-y-1">
-                {CALL_MODES.map((m) => {
-                  const Icon = m.icon;
-                  const active = m.id === mode;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => {
-                        onChangeCallMode(m.id);
-                        setModeMenuOpen(false);
-                      }}
-                      className={`w-full flex items-start gap-3 rounded-[12px] px-3 py-2.5 text-left transition ${
-                        active
-                          ? 'bg-[#3b82f6]/20 border border-[#3b82f6]/45'
-                          : 'hover:bg-white/[0.07] border border-transparent'
-                      }`}
-                    >
-                      <Icon
-                        className={`mt-0.5 shrink-0 ${
-                          active ? 'text-[#60a5fa]' : 'text-[#9aa3ad]'
+            {modeMenuOpen && (
+              <div className="popover-surface absolute bottom-[68px] left-1/2 -translate-x-1/2 z-40 w-[290px] rounded-[16px] p-2">
+                <div className="px-3 py-2 border-b border-white/[0.08]">
+                  <div className="text-[12.5px] font-semibold text-[#f4f6f8]">Call mode</div>
+                  <div className="text-[11px] text-[#9aa3ad]">Changes for everyone</div>
+                </div>
+                <div className="pt-1.5 space-y-1">
+                  {CALL_MODES.map((m) => {
+                    const Icon = m.icon;
+                    const active = m.id === mode;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          onChangeCallMode(m.id);
+                          setModeMenuOpen(false);
+                        }}
+                        className={`w-full flex items-start gap-3 rounded-[12px] px-3 py-2.5 text-left transition ${
+                          active
+                            ? 'bg-[#3b82f6]/20 border border-[#3b82f6]/45'
+                            : 'hover:bg-white/[0.07] border border-transparent'
                         }`}
-                        style={{ width: 18, height: 18 }}
-                      />
-                      <div className="min-w-0">
-                        <div className="text-[13px] font-semibold text-[#f4f6f8]">{m.title}</div>
-                        <div className="text-[11.5px] text-[#9aa3ad]">{m.desc}</div>
-                      </div>
-                    </button>
-                  );
-                })}
+                      >
+                        <Icon
+                          className={`mt-0.5 shrink-0 ${
+                            active ? 'text-[#60a5fa]' : 'text-[#9aa3ad]'
+                          }`}
+                          style={{ width: 18, height: 18 }}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-semibold text-[#f4f6f8]">{m.title}</div>
+                          <div className="text-[11.5px] text-[#9aa3ad]">{m.desc}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
 
         {/* 4. More Menu */}
         <div ref={moreMenuRef} className="relative">
@@ -550,14 +571,14 @@ export default function CallRoomView({
           )}
         </div>
 
-        {/* 5. End Call Pill */}
+        {/* 5. End / Leave Call Pill */}
         <button
           type="button"
           onClick={() => setEndConfirmOpen(true)}
           className="focus-ring inline-flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 rounded-full bg-gradient-to-r from-[#ef4444] to-[#dc2626] hover:from-red-500 hover:to-red-600 px-4 sm:px-5 py-2.5 text-[12.5px] font-semibold text-white shadow-lg shadow-red-900/40 transition-all hover:-translate-y-px active:scale-95 ml-1"
         >
           <PhoneOff className="h-4 w-4" />
-          <span>End</span>
+          <span>{isHost ? 'End' : 'Leave'}</span>
         </button>
       </footer>
 
@@ -590,14 +611,16 @@ export default function CallRoomView({
         onRefreshDevices={devices.refreshDevices}
       />
 
-      <ImageLibraryModal
-        isOpen={imagesOpen}
-        onClose={() => setImagesOpen(false)}
-        images={libraryImages}
-        onSaveLibrary={handleSaveLibrary}
-        onInsertImage={handleInsertFromLibrary}
-        insertLabel={mode === 'explain' ? 'Insert on canvas' : 'Show on board'}
-      />
+      {isHost && (
+        <ImageLibraryModal
+          isOpen={imagesOpen}
+          onClose={() => setImagesOpen(false)}
+          images={libraryImages}
+          onSaveLibrary={handleSaveLibrary}
+          onInsertImage={handleInsertFromLibrary}
+          insertLabel={mode === 'explain' ? 'Insert on canvas' : 'Show on board'}
+        />
+      )}
 
       <EndCallModal
         isOpen={endConfirmOpen}
