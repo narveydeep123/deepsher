@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: deepsher
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "20"
+      - key: MAX_ROOM_PARTICIPANTS
+        value: "10"
+      # Optional free TURN credentials for strict mobile/corporate NATs.
+      # Configure these in the Render Dashboard -> Environment (keep secrets out of git).
+      - key: TURN_URL
+        sync: false
+      - key: TURN_USERNAME
+        sync: false
+      - key: TURN_CREDENTIAL
+        sync: false
